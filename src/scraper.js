@@ -17,6 +17,20 @@ let pageInstance = null;
 let isLoggedIn = false;
 let apiVersion = null;
 
+// ─── Cola de exclusión mutua ────────────────────────────────────────────────
+// Todas las peticiones comparten la misma página de Playwright. Sin esta cola,
+// dos peticiones que llegan casi al mismo tiempo pueden entrar a login() en
+// paralelo y rellenar/enviar el formulario sobre la misma página a la vez,
+// lo que Autodata interpreta como dos sesiones simultáneas y responde con
+// "Sesión activa en otro dispositivo" en la segunda. Por eso cada operación
+// pública se encola y se ejecuta de a una.
+let queue = Promise.resolve();
+function runExclusive(fn) {
+  const result = queue.then(fn, fn);
+  queue = result.then(() => {}, () => {});
+  return result;
+}
+
 // ─── Cookies ──────────────────────────────────────────────────────────────────
 
 async function saveCookies() {
@@ -335,6 +349,12 @@ async function extractOilData(page, vehicleCode) {
 
 async function closeBrowser() {
   if (browserInstance) {
+    // Sin esto, Autodata sigue considerando la sesión activa tras cerrar el
+    // navegador (no hay logout implícito), y el próximo login choca con
+    // "Sesión activa en otro dispositivo".
+    if (isLoggedIn && pageInstance && !pageInstance.isClosed()) {
+      await pageInstance.goto(`${HOME_URL}/user/logout`, { waitUntil: 'domcontentloaded', timeout: 10000 }).catch(() => {});
+    }
     await browserInstance.close();
     browserInstance = null;
     contextInstance = null;
@@ -345,11 +365,11 @@ async function closeBrowser() {
 }
 
 module.exports = {
-  login,
-  getManufacturers,
-  getModels,
-  getEngines,
-  getOilInfo,
-  getOilInfoByCode,
-  closeBrowser
+  login: () => runExclusive(login),
+  getManufacturers: () => runExclusive(getManufacturers),
+  getModels: (manufacturer) => runExclusive(() => getModels(manufacturer)),
+  getEngines: (manufacturer, model) => runExclusive(() => getEngines(manufacturer, model)),
+  getOilInfo: (manufacturer, model, engine) => runExclusive(() => getOilInfo(manufacturer, model, engine)),
+  getOilInfoByCode: (vehicleCode) => runExclusive(() => getOilInfoByCode(vehicleCode)),
+  closeBrowser: () => runExclusive(closeBrowser)
 };
