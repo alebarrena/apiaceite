@@ -168,19 +168,34 @@ async function ensureLoggedIn() {
 
 // ─── API interna ──────────────────────────────────────────────────────────────
 
-async function apiGet(urlPath) {
+async function apiGet(urlPath, _retried = false) {
   const page = await getPage();
   const vPart = apiVersion ? `v=${apiVersion}&` : '';
   const url = `${HOME_URL}${urlPath}${urlPath.includes('?') ? '&' : '?'}${vPart}language=es-es`;
 
-  return await page.evaluate(async (fetchUrl) => {
-    const resp = await fetch(fetchUrl, { credentials: 'include' });
-    if (!resp.ok) {
+  try {
+    return await page.evaluate(async (fetchUrl) => {
+      const resp = await fetch(fetchUrl, { credentials: 'include' });
+      if (!resp.ok) {
+        const text = await resp.text();
+        throw new Error(`HTTP ${resp.status} ${fetchUrl.split('?')[0]}: ${text.substring(0, 100)}`);
+      }
       const text = await resp.text();
-      throw new Error(`HTTP ${resp.status} ${fetchUrl.split('?')[0]}: ${text.substring(0, 100)}`);
+      if (text.trimStart().startsWith('<')) {
+        throw new Error('SESSION_EXPIRED');
+      }
+      return JSON.parse(text);
+    }, url);
+  } catch (err) {
+    if (!_retried && (err.message.includes('SESSION_EXPIRED') || err.message.includes('<!DOCTYPE'))) {
+      console.log('Sesión expirada, re-autenticando...');
+      isLoggedIn = false;
+      apiVersion = null;
+      await login();
+      return apiGet(urlPath, true);
     }
-    return resp.json();
-  }, url);
+    throw err;
+  }
 }
 
 // ─── Búsqueda de vehículo ─────────────────────────────────────────────────────
